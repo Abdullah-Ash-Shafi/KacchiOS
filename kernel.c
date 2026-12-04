@@ -6,7 +6,7 @@
 
 #define MAX_INPUT 128
 
-extern uint8_t kernel_end[];
+extern uint8_t __kernel_end[];
 
 static void report_test(const char *label, int passed)
 {
