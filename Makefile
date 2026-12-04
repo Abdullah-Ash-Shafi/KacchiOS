@@ -1,12 +1,23 @@
 # Makefile for kacchiOS
-CC = gcc
-LD = ld
-AS = as
+UNAME_S := $(shell uname -s)
 
-CFLAGS = -m32 -ffreestanding -O2 -Wall -Wextra -nostdinc \
-         -fno-builtin -fno-stack-protector -I.
-ASFLAGS = --32
-LDFLAGS = -m elf_i386
+ifeq ($(UNAME_S),Darwin)
+    CC = i686-elf-gcc
+    LD = i686-elf-ld
+    AS = i686-elf-as
+    CFLAGS = -ffreestanding -O2 -Wall -Wextra -nostdinc \
+             -fno-builtin -fno-stack-protector -I.
+    ASFLAGS =
+    LDFLAGS =
+else
+    CC = gcc
+    LD = ld
+    AS = as
+    CFLAGS = -m32 -ffreestanding -O2 -Wall -Wextra -nostdinc \
+             -fno-builtin -fno-stack-protector -I.
+    ASFLAGS = --32
+    LDFLAGS = -m elf_i386
+endif
 
 OBJS = boot.o kernel.o serial.o string.o memory.o
 
