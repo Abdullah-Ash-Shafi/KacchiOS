@@ -58,3 +58,30 @@ char serial_getc(void) {
     while (!serial_received());
     return inb(COM1);
 }
+
+void serial_put_hex(uint32_t value) {
+    const char* hex = "0123456789ABCDEF";
+    serial_puts("0x");
+    for (int i = 28; i >= 0; i -= 4) {
+        serial_putc(hex[(value >> i) & 0x0F]);
+    }
+}
+
+void serial_put_dec(uint32_t value) {
+    char buf[11];
+    int i = 0;
+
+    if (value == 0) {
+        serial_putc('0');
+        return;
+    }
+
+    while (value > 0) {
+        buf[i++] = (char)('0' + (value % 10));
+        value /= 10;
+    }
+
+    while (i > 0) {
+        serial_putc(buf[--i]);
+    }
+}
