@@ -1,8 +1,7 @@
-/* kernel.c - Main kernel with null process and memory manager tests */
+/* kernel.c - Main kernel with null process */
 #include "types.h"
 #include "serial.h"
 #include "string.h"
-#include "memory.h"
 
 #define MAX_INPUT 128
 
@@ -182,8 +181,10 @@ void kmain(void)
     char input[MAX_INPUT];
     int pos = 0;
 
+
     /* Initialize hardware */
     serial_init();
+
 
     /* Print welcome message */
     serial_puts("\n");
