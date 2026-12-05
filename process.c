@@ -1,4 +1,4 @@
-
+git commit -m "Process control and cleanup — termination, blocking/unblocking, current-process accessors, terminated-process cleanup, and process-list printing"/* process.c - Process Manager (creation, interrupt frame setup, termination, cleanup) */
 #include "process.h"
 #include "memory.h"
 #include "scheduler.h"
@@ -170,3 +170,138 @@ process_t* process_create(void (*entry_point)(void)) {
     return proc;
 }
 
+void process_terminate(process_t* process) {
+    uint32_t flags = irq_save();
+
+    if (process == NULL || !is_in_process_list(process)) {
+        irq_restore(flags);
+        return;
+    }
+
+    if (process->state == PROCESS_TERMINATED) {
+        irq_restore(flags);
+        return;
+    }
+
+    int is_active = (process == current_process) || (process->state == PROCESS_CURRENT);
+
+    process->state = PROCESS_TERMINATED;
+
+    if (!is_active && process->stack != NULL) {
+        kfree(process->stack);
+        process->stack = NULL;
+        process->stack_size = 0U;
+    }
+
+    irq_restore(flags);
+}
+
+void process_block(process_t* process) {
+    uint32_t flags = irq_save();
+    if (process != NULL && is_in_process_list(process) &&
+        process->state != PROCESS_TERMINATED) {
+        process->state = PROCESS_BLOCKED;
+    }
+    irq_restore(flags);
+}
+
+void process_unblock(process_t* process) {
+    uint32_t flags = irq_save();
+    if (process != NULL && is_in_process_list(process) &&
+        process->state == PROCESS_BLOCKED) {
+        process->state = PROCESS_READY;
+    }
+    irq_restore(flags);
+}
+
+process_t* process_get_current(void) {
+    return current_process;
+}
+
+void process_set_current(process_t* process) {
+    current_process = process;
+}
+
+process_t* process_get_head(void) {
+    return process_list_head;
+}
+
+void process_cleanup_terminated(void) {
+    uint32_t flags = irq_save();
+    process_t* prev = NULL;
+    process_t* curr = process_list_head;
+
+    while (curr != NULL) {
+        process_t* next = curr->next;
+
+        /* Only reclaim processes that are terminated AND not running on the CPU */
+        if (curr->state == PROCESS_TERMINATED && curr != current_process) {
+            if (prev == NULL) {
+                process_list_head = next;
+            } else {
+                prev->next = next;
+            }
+
+            if (curr == process_list_tail) {
+                process_list_tail = prev;
+            }
+
+            if (curr->stack != NULL) {
+                kfree(curr->stack);
+                curr->stack = NULL;
+                curr->stack_size = 0U;
+            }
+
+            uint32_t dead_pid = curr->pid;
+            kfree(curr);
+
+            serial_puts("[proc] Reclaimed PID=");
+            serial_put_dec(dead_pid);
+            serial_puts("\n");
+
+            curr = next;
+            continue;
+        }
+
+        prev = curr;
+        curr = next;
+    }
+
+    irq_restore(flags);
+}
+
+void process_print_all(void) {
+    uint32_t flags = irq_save();
+    serial_puts("[proc] Process list:\n");
+
+    if (process_list_head == NULL) {
+        serial_puts("  (empty)\n");
+        irq_restore(flags);
+        return;
+    }
+
+    process_t* curr = process_list_head;
+    while (curr != NULL) {
+        serial_puts("  PID=");
+        serial_put_dec(curr->pid);
+        serial_puts(" state=");
+        serial_puts(state_to_string(curr->state));
+        serial_puts(" esp=");
+        serial_put_hex(curr->esp);
+        serial_puts(" stack=");
+        serial_put_hex((uint32_t)curr->stack);
+        serial_puts(" size=");
+        serial_put_dec(curr->stack_size);
+        serial_puts(" entry=");
+        serial_put_hex((uint32_t)curr->entry_point);
+        serial_puts("\n");
+        curr = curr->next;
+    }
+    irq_restore(flags);
+}
+
+
+git add process.c
+git commit -m "Process control and cleanup" -m "Termination, blocking/unblocking, current-process accessors, terminated-process cleanup, and process-list printing."
+git push -u origin process-manager
+gh pr create --base main --head process-manager --title "Process control and cleanup" --body "Implements termination, blocking/unblocking, current-process accessors, terminated-process cleanup, and process-list printing."
