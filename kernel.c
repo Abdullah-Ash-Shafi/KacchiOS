@@ -1,9 +1,14 @@
-/* kernel.c - Main kernel with null process, memory tests, and process tests */
+/* kernel.c - Main kernel with memory, process, and scheduler tests + shell */
 #include "types.h"
 #include "serial.h"
 #include "string.h"
 #include "memory.h"
 #include "process.h"
+#include "scheduler.h"
+#include "idt.h"
+#include "pic.h"
+#include "timer.h"
+#include "io.h"
 
 #define MAX_INPUT 128
 
@@ -325,7 +330,7 @@ static void run_process_tests(void) {
     ok = ok && (fail_stack == NULL) &&
          (free_after == free_mid) && (used_after == used_mid);
 
-    /* Drain remaining chunks >= 16B so even PCB allocation (24B) fails cleanly */
+    /* Drain remaining chunks >= 16B so even PCB allocation fails cleanly */
     chunk_sz = 2048U;
     while (chunk_sz >= 16U) {
         void* blk = kmalloc(chunk_sz);
@@ -367,10 +372,220 @@ static void run_process_tests(void) {
                            : "Some process tests FAILED!\n\n");
 }
 
-void kmain(void) {
+static void workerA(void) {
+    serial_puts("A1\n");
+    yield();
+
+    serial_puts("A2\n");
+    yield();
+
+    serial_puts("A3\n");
+}
+
+static void workerB(void) {
+    serial_puts("B1\n");
+    yield();
+
+    serial_puts("B2\n");
+}
+
+static void shell_process(void) {
     char input[MAX_INPUT];
     int pos = 0;
 
+    serial_puts("[shell] Interactive shell active (type 'ps', 'mem', 'ticks', or text)\n");
+    serial_puts("kacchiOS> ");
+
+    while (1) {
+        int ch = serial_try_getc();
+        if (ch < 0) {
+            yield();
+            continue;
+        }
+
+        char c = (char)ch;
+
+        /* Handle Enter key */
+        if (c == '\r' || c == '\n') {
+            input[pos] = '\0';
+            serial_puts("\n");
+
+            if (pos > 0) {
+                if (strcmp(input, "ps") == 0) {
+                    process_print_all();
+                } else if (strcmp(input, "mem") == 0) {
+                    uint32_t free_bytes = 0;
+                    uint32_t used_bytes = 0;
+                    mem_stats(&free_bytes, &used_bytes);
+                    serial_puts("[mem] free=");
+                    serial_put_dec(free_bytes);
+                    serial_puts(" bytes, used=");
+                    serial_put_dec(used_bytes);
+                    serial_puts(" bytes\n");
+                } else if (strcmp(input, "ticks") == 0) {
+                    serial_puts("[timer] ticks=");
+                    serial_put_dec(timer_get_ticks());
+                    serial_puts(" (");
+                    serial_put_dec(TIMER_FREQ_HZ);
+                    serial_puts(" Hz)\n");
+                } else {
+                    serial_puts("You typed: ");
+                    serial_puts(input);
+                    serial_puts("\n");
+                }
+            }
+
+            pos = 0;
+            serial_puts("kacchiOS> ");
+        }
+        /* Handle Backspace */
+        else if ((c == '\b' || c == 0x7F) && pos > 0) {
+            pos--;
+            serial_puts("\b \b");  /* Erase character on screen */
+        }
+        /* Handle normal characters */
+        else if (c >= 32 && c < 127 && pos < MAX_INPUT - 1) {
+            input[pos++] = c;
+            serial_putc(c);  /* Echo character */
+        }
+    }
+}
+
+static volatile uint32_t preempt_counter_a = 0U;
+static volatile uint32_t preempt_counter_b = 0U;
+static volatile uint32_t preempt_counter_blocked = 0U;
+static volatile int preempt_stop = 0;
+static volatile uint32_t preempt_start_tick = 0U;
+
+/* Tight CPU loops without yield() or serial output to verify true IRQ0 preemption */
+static void preempt_worker_a(void) {
+    while (!preempt_stop) {
+        preempt_counter_a++;
+    }
+}
+
+static void preempt_worker_b(void) {
+    while (!preempt_stop) {
+        preempt_counter_b++;
+    }
+}
+
+static void preempt_worker_blocked(void) {
+    preempt_counter_blocked++;
+}
+
+static void preempt_monitor(void) {
+    while ((timer_get_ticks() - preempt_start_tick) < 30U) {
+        /* Also loops without yield(), relying on PIT Round-Robin */
+    }
+    preempt_stop = 1;
+}
+
+static void run_interrupt_timer_tests(void) {
+    uint32_t t0 = 0U;
+    uint32_t t1 = 0U;
+    int ok = 0;
+
+    serial_puts("--- Interrupt, PIC & PIT Timer Tests ---\n");
+    idt_init();
+    pic_init();
+    timer_init();
+
+    serial_puts("IDT loaded (KERNEL_CS=0x08), PIC remapped (IRQ0->32), PIT=");
+    serial_put_dec(TIMER_FREQ_HZ);
+    serial_puts("Hz (divisor=");
+    serial_put_dec(PIT_DIVISOR);
+    serial_puts(")\n");
+
+    t0 = timer_get_ticks();
+    irq_enable();
+
+    while (timer_get_ticks() - t0 < 10U) {
+        __asm__ volatile ("hlt");
+    }
+    t1 = timer_get_ticks();
+
+    ok = (t1 >= t0 + 10U);
+    serial_puts("Ticks observed: start=");
+    serial_put_dec(t0);
+    serial_puts(", end=");
+    serial_put_dec(t1);
+    serial_puts("\n");
+    report_test("ITest 1: IDT, PIC IRQ0 & PIT tick counter advancing", ok);
+    serial_puts("\n");
+}
+
+static void run_preemptive_tests(void) {
+    uint32_t free_before = 0U;
+    uint32_t used_before = 0U;
+    uint32_t free_after = 0U;
+    uint32_t used_after = 0U;
+    int all_passed = 1;
+    int ok = 0;
+
+    serial_puts("--- Preemptive Round-Robin Scheduler Tests ---\n");
+
+    process_cleanup_terminated();
+    process_init();
+    scheduler_init();
+    mem_stats(&free_before, &used_before);
+
+    preempt_counter_a = 0U;
+    preempt_counter_b = 0U;
+    preempt_counter_blocked = 0U;
+    preempt_stop = 0;
+    preempt_start_tick = timer_get_ticks();
+
+    process_t* pa = process_create(preempt_worker_a);
+    process_t* pb = process_create(preempt_worker_b);
+    process_t* pblk = process_create(preempt_worker_blocked);
+    process_t* pmon = process_create(preempt_monitor);
+
+    if (pblk != NULL) {
+        process_block(pblk);
+    }
+
+    ok = (pa != NULL && pb != NULL && pblk != NULL && pmon != NULL);
+    if (ok) {
+        scheduler_start();
+    }
+
+    /* Reap the blocked process cleanly now that scheduler returned to boot stack */
+    process_terminate(pblk);
+    process_cleanup_terminated();
+
+    mem_stats(&free_after, &used_after);
+
+    serial_puts("Preemption counters (no yield): A=");
+    serial_put_dec(preempt_counter_a);
+    serial_puts(", B=");
+    serial_put_dec(preempt_counter_b);
+    serial_puts(", blocked=");
+    serial_put_dec(preempt_counter_blocked);
+    serial_puts("\n");
+
+    int preempt_ok = ok && (preempt_counter_a > 0U) && (preempt_counter_b > 0U);
+    all_passed &= preempt_ok;
+    report_test("Preempt Test 1: Workers A & B advance without yield()", preempt_ok);
+
+    int blocked_ok = ok && (preempt_counter_blocked == 0U);
+    all_passed &= blocked_ok;
+    report_test("Preempt Test 2: PROCESS_BLOCKED task never scheduled", blocked_ok);
+
+    int cleanup_ok = ok && (used_after == used_before) && (free_after == free_before);
+    all_passed &= cleanup_ok;
+    serial_puts("Heap after preemptive tests: free=");
+    serial_put_dec(free_after);
+    serial_puts(", used=");
+    serial_put_dec(used_after);
+    serial_puts("\n");
+    report_test("Preempt Test 3: All terminated tasks reclaimed (0 leaks)", cleanup_ok);
+
+    serial_puts(all_passed ? "All preemptive scheduler tests PASSED!\n\n"
+                           : "Some preemptive scheduler tests FAILED!\n\n");
+}
+
+void kmain(void) {
     /* Initialize hardware */
     serial_init();
 
@@ -387,44 +602,48 @@ void kmain(void) {
     /* Initialize and verify Part 2: Process Manager */
     run_process_tests();
 
-    serial_puts("Running null process...\n\n");
-    
-    /* Main loop - the "null process" */
-    while (1) {
-        serial_puts("kacchiOS> ");
-        pos = 0;
-        
-        /* Read input line */
-        while (1) {
-            char c = serial_getc();
-            
-            /* Handle Enter key */
-            if (c == '\r' || c == '\n') {
-                input[pos] = '\0';
-                serial_puts("\n");
-                break;
-            }
-            /* Handle Backspace */
-            else if ((c == '\b' || c == 0x7F) && pos > 0) {
-                pos--;
-                serial_puts("\b \b");  /* Erase character on screen */
-            }
-            /* Handle normal characters */
-            else if (c >= 32 && c < 127 && pos < MAX_INPUT - 1) {
-                input[pos++] = c;
-                serial_putc(c);  /* Echo character */
-            }
-        }
-        
-        /* Echo back the input */
-        if (pos > 0) {
-            serial_puts("You typed: ");
-            serial_puts(input);
-            serial_puts("\n");
-        }
+    /* Phase 1-3 verification: IDT, PIC, PIT Channel 0 ticks */
+    run_interrupt_timer_tests();
+
+    /* Phase 4-5 verification: Preemptive Round-Robin without yield() */
+    run_preemptive_tests();
+
+    /* Reclaim any retained PCBs and reset PID counter for worker + shell demo */
+    process_cleanup_terminated();
+    process_init();
+    scheduler_init();
+
+    serial_puts("--- Scheduler, Context Switch & Shell (Part 3 + Preemptive) ---\n");
+    process_t* p_a = process_create(workerA);
+    process_t* p_b = process_create(workerB);
+    process_t* p_shell = process_create(shell_process);
+
+    if (p_a == NULL || p_b == NULL || p_shell == NULL) {
+        serial_puts("[FAIL] Failed to create Part 3 test processes!\n");
+    } else {
+        uint32_t free_before = 0;
+        uint32_t used_before = 0;
+        mem_stats(&free_before, &used_before);
+        serial_puts("Created workerA (PID=");
+        serial_put_dec(p_a->pid);
+        serial_puts("), workerB (PID=");
+        serial_put_dec(p_b->pid);
+        serial_puts("), shell (PID=");
+        serial_put_dec(p_shell->pid);
+        serial_puts(")\n");
+        serial_puts("Heap before scheduler_start: free=");
+        serial_put_dec(free_before);
+        serial_puts(" used=");
+        serial_put_dec(used_before);
+        serial_puts("\n");
+        process_print_all();
+        serial_puts("Starting cooperative Round-Robin scheduler...\n");
+        scheduler_start();
     }
-    
-    /* Should never reach here */
+
+    serial_puts("Scheduler returned to boot stack.\n");
+
+    /* Should never reach here while shell_process runs */
     for (;;) {
         __asm__ volatile ("hlt");
     }
