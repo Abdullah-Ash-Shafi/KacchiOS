@@ -37,11 +37,14 @@ static int is_transmit_empty(void) {
 }
 
 void serial_putc(char c) {
+    uint32_t flags = irq_save();
     if (c == '\n') {
-        serial_putc('\r');  /* Add carriage return */
+        while (!is_transmit_empty());
+        outb(COM1, '\r');  /* Add carriage return */
     }
     while (!is_transmit_empty());
     outb(COM1, c);
+    irq_restore(flags);
 }
 
 void serial_puts(const char* str) {
@@ -65,7 +68,6 @@ int serial_try_getc(void) {
     }
     return (int)(uint8_t)inb(COM1);
 }
-
 
 void serial_put_hex(uint32_t value) {
     const char* hex = "0123456789ABCDEF";
@@ -93,5 +95,3 @@ void serial_put_dec(uint32_t value) {
         serial_putc(buf[--i]);
     }
 }
-
-

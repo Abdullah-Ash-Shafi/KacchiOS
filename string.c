@@ -23,7 +23,6 @@ char* strcpy(char* dest, const char* src) {
     return original_dest;
 }
 
-
 void* memset(void* dest, int val, size_t count) {
     uint8_t* ptr = (uint8_t*)dest;
     uint8_t byte_val = (uint8_t)val;

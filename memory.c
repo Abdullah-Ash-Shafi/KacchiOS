@@ -1,6 +1,7 @@
 /* memory.c - First-Fit singly linked list heap memory manager */
 #include "memory.h"
 #include "serial.h"
+#include "io.h"
 
 /* Symbol provided by link.ld marking the page-aligned end of the kernel */
 extern uint8_t __kernel_end[];
@@ -121,12 +122,16 @@ void mem_init(void) {
 }
 
 void* kmalloc(size_t size) {
+    uint32_t flags = irq_save();
+
     if (!heap_initialized || size == 0U) {
+        irq_restore(flags);
         return NULL;
     }
 
     /* Prevent integer overflow when rounding size up to HEAP_ALIGNMENT */
     if (size > ((size_t)-1) - (HEAP_ALIGNMENT - 1U)) {
+        irq_restore(flags);
         return NULL;
     }
 
@@ -135,6 +140,7 @@ void* kmalloc(size_t size) {
 
     /* Reject sizes larger than the maximum possible payload in this heap */
     if (aligned_size > (heap_end - heap_start) - hdr) {
+        irq_restore(flags);
         return NULL;
     }
 
@@ -142,23 +148,30 @@ void* kmalloc(size_t size) {
     mem_block_t* curr = heap_head;
     while (curr != NULL) {
         if (curr->magic != MEM_BLOCK_MAGIC) {
+            irq_restore(flags);
             return NULL;
         }
 
         if (curr->is_free && curr->size >= aligned_size) {
             split_block(curr, aligned_size);
             curr->is_free = 0;
-            return (void*)((uint8_t*)curr + hdr);
+            void* result = (void*)((uint8_t*)curr + hdr);
+            irq_restore(flags);
+            return result;
         }
 
         curr = curr->next;
     }
 
+    irq_restore(flags);
     return NULL;
 }
 
 void kfree(void* ptr) {
+    uint32_t flags = irq_save();
+
     if (!heap_initialized || ptr == NULL) {
+        irq_restore(flags);
         return;
     }
 
@@ -167,14 +180,17 @@ void kfree(void* ptr) {
 
     /* Reject pointers outside the heap payload bounds or not properly aligned */
     if (payload_addr < heap_start + hdr || payload_addr >= heap_end) {
+        irq_restore(flags);
         return;
     }
     if ((payload_addr & (HEAP_ALIGNMENT - 1U)) != 0U) {
+        irq_restore(flags);
         return;
     }
 
     mem_block_t* block = (mem_block_t*)(payload_addr - hdr);
     if (block->magic != MEM_BLOCK_MAGIC) {
+        irq_restore(flags);
         return;
     }
 
@@ -183,6 +199,7 @@ void kfree(void* ptr) {
     mem_block_t* curr = heap_head;
     while (curr != NULL && curr != block) {
         if (curr->magic != MEM_BLOCK_MAGIC) {
+            irq_restore(flags);
             return;
         }
         prev = curr;
@@ -190,19 +207,23 @@ void kfree(void* ptr) {
     }
 
     if (curr == NULL) {
+        irq_restore(flags);
         return;
     }
 
     /* Guard against double-free attempts */
     if (block->is_free) {
+        irq_restore(flags);
         return;
     }
 
     block->is_free = 1;
     coalesce_blocks(prev, block);
+    irq_restore(flags);
 }
 
 void mem_stats(uint32_t* total_free, uint32_t* total_used) {
+    uint32_t flags = irq_save();
     uint32_t free_bytes = 0;
     uint32_t used_bytes = 0;
 
@@ -221,6 +242,8 @@ void mem_stats(uint32_t* total_free, uint32_t* total_used) {
         }
     }
 
+    irq_restore(flags);
+
     if (total_free != NULL) {
         *total_free = free_bytes;
     }
@@ -230,7 +253,10 @@ void mem_stats(uint32_t* total_free, uint32_t* total_used) {
 }
 
 void mem_dump(void) {
+    uint32_t flags = irq_save();
+
     if (!heap_initialized) {
+        irq_restore(flags);
         serial_puts("[mem] Heap not initialized\n");
         return;
     }
@@ -255,4 +281,6 @@ void mem_dump(void) {
         serial_puts(curr->is_free ? " [FREE]\n" : " [USED]\n");
         curr = curr->next;
     }
+
+    irq_restore(flags);
 }
