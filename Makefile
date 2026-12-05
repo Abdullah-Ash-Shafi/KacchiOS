@@ -1,14 +1,28 @@
 # Makefile for kacchiOS
-CC = gcc
-LD = ld
-AS = as
+UNAME_S := $(shell uname -s)
 
-CFLAGS = -m32 -ffreestanding -O2 -Wall -Wextra -nostdinc \
-         -fno-builtin -fno-stack-protector -I.
-ASFLAGS = --32
-LDFLAGS = -m elf_i386
+ifeq ($(UNAME_S),Darwin)
+    CC = i686-elf-gcc
+    LD = i686-elf-ld
+    AS = i686-elf-as
+    CFLAGS = -ffreestanding -O2 -Wall -Wextra -nostdinc \
+             -fno-builtin -fno-stack-protector -I.
+    ASFLAGS =
+    LDFLAGS =
+else
+    CC = gcc
+    LD = ld
+    AS = as
+    CFLAGS = -m32 -ffreestanding -O2 -Wall -Wextra -nostdinc \
+             -fno-builtin -fno-stack-protector -I.
+    ASFLAGS = --32
+    LDFLAGS = -m elf_i386
+endif
 
-OBJS = boot.o kernel.o serial.o string.o memory.o process.o scheduler.o switch.o idt.o interrupt.o pic.o timer.o
+QEMU = qemu-system-i386
+
+OBJS = boot.o kernel.o serial.o string.o memory.o process.o \
+       scheduler.o switch.o idt.o interrupt.o pic.o timer.o
 
 all: kernel.elf
 
@@ -22,13 +36,13 @@ kernel.elf: $(OBJS)
 	$(AS) $(ASFLAGS) $< -o $@
 
 run: kernel.elf
-	qemu-system-i386 -kernel kernel.elf -m 64M -serial stdio -display none
+	$(QEMU) -kernel kernel.elf -m 64M -serial stdio -display none
 
 run-vga: kernel.elf
-	qemu-system-i386 -kernel kernel.elf -m 64M -serial mon:stdio
+	$(QEMU) -kernel kernel.elf -m 64M -serial mon:stdio
 
 debug: kernel.elf
-	qemu-system-i386 -kernel kernel.elf -m 64M -serial stdio -display none -s -S &
+	$(QEMU) -kernel kernel.elf -m 64M -serial stdio -display none -s -S &
 	@echo "Waiting for GDB connection on port 1234..."
 	@echo "In another terminal run: gdb -ex 'target remote localhost:1234' -ex 'symbol-file kernel.elf'"
 
