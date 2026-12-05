@@ -14,4 +14,27 @@ static inline uint8_t inb(uint16_t port) {
     return ret;
 }
 
+static inline void io_wait(void) {
+    /* Writing to unused port 0x80 gives a ~1 microsecond I/O delay for legacy PIC/PIT */
+    outb(0x80, 0x00);
+}
+
+static inline void irq_enable(void) {
+    __asm__ volatile ("sti" : : : "memory");
+}
+
+static inline void irq_disable(void) {
+    __asm__ volatile ("cli" : : : "memory");
+}
+
+static inline uint32_t irq_save(void) {
+    uint32_t flags;
+    __asm__ volatile ("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static inline void irq_restore(uint32_t flags) {
+    __asm__ volatile ("pushl %0; popfl" : : "r"(flags) : "memory", "cc");
+}
+
 #endif
