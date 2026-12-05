@@ -59,6 +59,14 @@ char serial_getc(void) {
     return inb(COM1);
 }
 
+int serial_try_getc(void) {
+    if (!serial_received()) {
+        return -1;
+    }
+    return (int)(uint8_t)inb(COM1);
+}
+
+
 void serial_put_hex(uint32_t value) {
     const char* hex = "0123456789ABCDEF";
     serial_puts("0x");
@@ -85,3 +93,5 @@ void serial_put_dec(uint32_t value) {
         serial_putc(buf[--i]);
     }
 }
+
+

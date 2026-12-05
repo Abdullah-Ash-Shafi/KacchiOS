@@ -10,5 +10,6 @@ void serial_puts(const char *str);
 char serial_getc(void);
 void serial_put_hex(uint32_t value);
 void serial_put_dec(uint32_t value);
+int serial_try_getc(void);
 
 #endif
